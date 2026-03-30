@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Leaflet + Supabase</title>
+
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+</head>
+
+<body>
+
+<div id="sidebar">
+  <div class="sidebar-header">
+    <h2>Spatial Workspace</h2>
+    <p>Choose a tool first, then interact with the map like a lightweight GIS workspace.</p>
+  </div>
+
+  <section class="panel">
+    <h3>Toolbar</h3>
+    <div id="tool-status" class="status">Active tool: Pan</div>
+    <div class="tool-grid">
+      <button type="button" class="tool-button is-selected" data-tool="pan">Pan</button>
+      <button type="button" class="tool-button" data-tool="identify">Identify</button>
+      <button type="button" class="tool-button" data-tool="add-point">Add Point</button>
+      <button type="button" class="tool-button" data-tool="draw-line">Draw Line</button>
+      <button type="button" class="tool-button" data-tool="draw-area">Draw Area</button>
+      <button type="button" class="tool-button" data-tool="measure-line">Measure Line</button>
+      <button type="button" class="tool-button" data-tool="measure-area">Measure Area</button>
+    </div>
+    <div class="button-grid compact-top">
+      <button id="finish-tool" type="button">Finish Tool</button>
+      <button id="cancel-tool" type="button" class="ghost-button">Cancel Tool</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h3>Workspace</h3>
+    <div class="button-grid">
+      <button id="reload-locations" type="button">Reload Locations</button>
+      <button id="run-analysis" type="button">Measure Locations</button>
+      <button id="clear-analysis" type="button" class="ghost-button">Clear Analysis</button>
+      <button id="print-map" type="button" class="ghost-button">Print Map / PDF</button>
+    </div>
+    <p class="panel-note">User-added lines and areas are local browser sketches for now. Points are still saved to the server via <code>locations</code>.</p>
+  </section>
+
+  <section class="panel">
+    <h3>Measurement</h3>
+    <div id="analysis-summary" class="metric-list">
+      <div class="metric-item">
+        <span class="metric-label">Status</span>
+        <span class="metric-value">Select a tool and interact with the map.</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h3>Available Layers</h3>
+    <div id="layer-status" class="status">Loading layer list...</div>
+    <div id="layer-list" class="layer-list"></div>
+  </section>
+
+  <section class="panel">
+    <h3>Identify Result</h3>
+    <div id="identify-status" class="status">Choose Identify, then click a watershed, POI, sketch, or location.</div>
+    <div id="identify-content" class="identify-empty">No feature selected.</div>
+  </section>
+</div>
+
+<div id="map"></div>
+
+<div id="loading">Loading...</div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script src="app.js"></script>
+
+</body>
+</html>
