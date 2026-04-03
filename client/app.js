@@ -2,28 +2,47 @@ const API_BASE = '';
 const INDONESIA_VIEW = [-2.5, 118.0];
 const INDONESIA_ZOOM = 5;
 const EARTH_RADIUS_METERS = 6378137;
+const SEARCH_RESULT_LIMIT = 8;
 
 const TOOL_LABELS = {
   pan: 'Pan',
   identify: 'Identify',
-  'add-point': 'Add Point',
+  'find-catchment-point': 'Find DAS by Point',
+  'find-catchment-area': 'Find DAS by Area',
   'draw-line': 'Draw Line',
-  'draw-area': 'Draw Area',
   'measure-line': 'Measure Line',
   'measure-area': 'Measure Area'
 };
 
-const map = L.map('map', {
-  zoomControl: true,
-  doubleClickZoom: false
-}).setView(INDONESIA_VIEW, INDONESIA_ZOOM);
+const DRAWER_META = {
+  layers: {
+    title: 'Layers',
+    subtitle: 'Complementary light layers grouped by region and theme.'
+  },
+  info: {
+    title: 'Info',
+    subtitle: 'Search results, measurement summaries, and identify details appear here.'
+  },
+  menu: {
+    title: 'Menu',
+    subtitle: 'Open related destinations and supporting references.'
+  }
+};
+
+const PAN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3.5c0-.8.7-1.5 1.5-1.5S12 2.7 12 3.5v6.8-3c0-.8.7-1.5 1.5-1.5S15 6.5 15 7.3v2-.7c0-.8.6-1.4 1.4-1.4s1.4.6 1.4 1.4V14c0 4.4-3.6 8-8 8h-.7C5.7 22 3 19.3 3 16v-3.2c0-.7.5-1.2 1.2-1.2.4 0 .8.2 1 .5l1.8 2.2V7.8c0-.8.7-1.5 1.5-1.5S10 7 10 7.8V3.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const GROUP_ACTION_ICONS = {
+  front: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7zM4 4h10v10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  zoom: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 18a8 8 0 1 1 5.3-2l4.3 4.2-1.4 1.4-4.2-4.3A8 8 0 0 1 10 18Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+};
+
+const map = L.map('map', { zoomControl: false, doubleClickZoom: false }).setView(INDONESIA_VIEW, INDONESIA_ZOOM);
 
 const baseLayers = {
-  'OpenStreetMap': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  OpenStreetMap: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
   }),
-  'Topographic': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+  Topographic: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
     maxZoom: 17,
     attribution: 'Map data: &copy; OpenStreetMap contributors, SRTM | Map style: &copy; OpenTopoMap (CC-BY-SA)'
   }),
@@ -43,37 +62,72 @@ baseLayers.OpenStreetMap.addTo(map);
 L.control.layers(baseLayers, {}, { position: 'topright' }).addTo(map);
 
 const loading = document.getElementById('loading');
+const drawer = document.getElementById('context-drawer');
+const drawerToggle = document.getElementById('drawer-toggle');
+const drawerTitle = document.getElementById('drawer-title');
+const drawerSubtitle = document.getElementById('drawer-subtitle');
 const toolStatusEl = document.getElementById('tool-status');
+const coordinateStatusEl = document.getElementById('coordinate-status');
 const layerListEl = document.getElementById('layer-list');
 const layerStatusEl = document.getElementById('layer-status');
 const identifyStatusEl = document.getElementById('identify-status');
 const identifyContentEl = document.getElementById('identify-content');
 const analysisSummaryEl = document.getElementById('analysis-summary');
 const toolButtons = Array.from(document.querySelectorAll('[data-tool]'));
+const tooltipEl = document.getElementById('tool-tooltip');
+const drawerTabButtons = Array.from(document.querySelectorAll('[data-drawer-tab]'));
+const drawerPanels = Array.from(document.querySelectorAll('[data-drawer-panel]'));
 const finishToolButton = document.getElementById('finish-tool');
 const cancelToolButton = document.getElementById('cancel-tool');
-const reloadLocationsButton = document.getElementById('reload-locations');
-const runAnalysisButton = document.getElementById('run-analysis');
-const clearAnalysisButton = document.getElementById('clear-analysis');
+const searchToggleButton = document.getElementById('search-toggle');
+const layersToggleButton = document.getElementById('layers-toggle');
+const clearSelectionButton = document.getElementById('clear-analysis');
 const printMapButton = document.getElementById('print-map');
+const searchShell = document.getElementById('map-search-shell');
+const searchForm = document.getElementById('catchment-search-form');
+const searchInput = document.getElementById('catchment-search-input');
+const searchStatusEl = document.getElementById('catchment-search-status');
+const searchResultsEl = document.getElementById('catchment-search-results');
 
-const locationLayer = L.layerGroup().addTo(map);
 const sketchLayer = L.layerGroup().addTo(map);
 const measurementLayer = L.layerGroup().addTo(map);
 const previewLayer = L.layerGroup().addTo(map);
-const activeLayers = new Map();
-const layerMeta = new Map();
-let locationsCache = [];
-let activeTool = 'pan';
-let sketchState = [];
-let sketchCounter = 1;
+const editHandleLayer = L.layerGroup().addTo(map);
+const complementaryLayers = new Map();
+const complementaryGroups = new Map();
 
-function setLoading(isLoading) {
-  loading.style.display = isLoading ? 'block' : 'none';
+let activeTool = 'pan';
+let activeDrawerTab = 'layers';
+let drawerPinnedOpen = window.innerWidth > 980;
+let searchVisible = false;
+let sketchState = [];
+let currentEditableTarget = null;
+let currentCatchmentCandidates = [];
+let selectedCatchment = null;
+let lastCursorLatLng = null;
+let candidateRequestToken = 0;
+
+const selectedCatchmentLayer = L.geoJSON(null, {
+  style: () => ({ color: '#c2410c', weight: 3.4, opacity: 1, fillColor: '#fb923c', fillOpacity: 0.14 }),
+  onEachFeature: (feature, layer) => bindIdentify(layer, 'Selected DAS', feature?.properties || {})
+}).addTo(map);
+
+const selectedWaterLayer = L.geoJSON(null, {
+  style: () => ({ color: '#0ea5e9', weight: 1.2, opacity: 0.9, fillColor: '#7dd3fc', fillOpacity: 0.25 }),
+  onEachFeature: (feature, layer) => bindIdentify(layer, 'Water area', feature?.properties || {})
+}).addTo(map);
+
+const selectedWaterwaysLayer = L.geoJSON(null, {
+  style: () => ({ color: '#0284c7', weight: 1.8, opacity: 0.95 }),
+  onEachFeature: (feature, layer) => bindIdentify(layer, 'Waterway', feature?.properties || {})
+}).addTo(map);
+
+function setLoading(isVisible) {
+  loading.style.display = isVisible ? 'block' : 'none';
 }
 
 function escapeHtml(value) {
-  return String(value)
+  return String(value ?? '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
@@ -81,732 +135,804 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
-function toRadians(value) {
-  return (value * Math.PI) / 180;
+function formatCoordinate(latlng) {
+  if (!latlng) return 'Lat -, Lng -';
+  return `Lat ${Number(latlng.lat).toFixed(6)}, Lng ${Number(latlng.lng).toFixed(6)}`;
 }
 
-function haversineDistance(a, b) {
-  const lat1 = toRadians(a.lat);
-  const lat2 = toRadians(b.lat);
-  const deltaLat = toRadians(b.lat - a.lat);
-  const deltaLng = toRadians(b.lng - a.lng);
-
-  const inner = Math.sin(deltaLat / 2) ** 2 +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLng / 2) ** 2;
-
-  return 2 * EARTH_RADIUS_METERS * Math.asin(Math.sqrt(inner));
+function distanceMeters(a, b) {
+  return map.distance(a, b);
 }
 
-function calculateRouteDistance(points) {
-  return points.slice(1).reduce((total, point, index) => {
-    return total + haversineDistance(points[index], point);
-  }, 0);
-}
-
-function calculatePolygonArea(points) {
-  if (points.length < 3) {
-    return 0;
+function lineDistance(points) {
+  if (points.length < 2) return 0;
+  let total = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    total += distanceMeters(points[index - 1], points[index]);
   }
+  return total;
+}
+
+function polygonAreaSquareMeters(points) {
+  if (points.length < 3) return 0;
+  const projected = points.map((point) => {
+    const lng = point.lng * Math.PI / 180;
+    const sinLat = Math.sin(point.lat * Math.PI / 180);
+    const y = 0.5 * Math.log((1 + sinLat) / (1 - sinLat));
+    return { x: EARTH_RADIUS_METERS * lng, y: EARTH_RADIUS_METERS * y };
+  });
 
   let area = 0;
-
-  for (let index = 0; index < points.length; index += 1) {
-    const current = points[index];
-    const next = points[(index + 1) % points.length];
-    area += toRadians(next.lng - current.lng) * (2 + Math.sin(toRadians(current.lat)) + Math.sin(toRadians(next.lat)));
+  for (let index = 0; index < projected.length; index += 1) {
+    const current = projected[index];
+    const next = projected[(index + 1) % projected.length];
+    area += current.x * next.y - next.x * current.y;
   }
-
-  return Math.abs(area * EARTH_RADIUS_METERS * EARTH_RADIUS_METERS / 2);
+  return Math.abs(area / 2);
 }
 
-function formatDistance(distanceMeters) {
-  if (distanceMeters >= 1000) {
-    return `${(distanceMeters / 1000).toFixed(2)} km`;
+function formatDistanceLabel(meters) {
+  if (!Number.isFinite(meters) || meters <= 0) return '0 m';
+  if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
+  return `${meters.toFixed(1)} m`;
+}
+
+function formatAreaLabel(squareMeters) {
+  if (!Number.isFinite(squareMeters) || squareMeters <= 0) return '0 m2';
+  if (squareMeters >= 1000000) return `${(squareMeters / 1000000).toFixed(2)} km2`;
+  if (squareMeters >= 10000) return `${(squareMeters / 10000).toFixed(2)} ha`;
+  return `${squareMeters.toFixed(1)} m2`;
+}
+
+function isMeasureTool(tool) {
+  return tool === 'measure-line' || tool === 'measure-area';
+}
+
+function isSketchTool(tool) {
+  return tool === 'draw-line' || tool === 'measure-line' || tool === 'measure-area' || tool === 'find-catchment-area';
+}
+
+function needsInfoDrawer(tool) {
+  return tool === 'identify' || tool === 'find-catchment-point' || tool === 'find-catchment-area' || tool === 'draw-line' || isMeasureTool(tool);
+}
+
+function setDrawerTab(tabName, forceOpen = false) {
+  activeDrawerTab = tabName;
+  const meta = DRAWER_META[tabName] || DRAWER_META.layers;
+  drawerTitle.textContent = meta.title;
+  drawerSubtitle.textContent = meta.subtitle;
+
+  drawerTabButtons.forEach((button) => {
+    button.classList.toggle('is-active', button.dataset.drawerTab === tabName);
+  });
+  drawerPanels.forEach((panel) => {
+    panel.classList.toggle('is-active', panel.dataset.drawerPanel === tabName);
+  });
+
+  if (forceOpen || drawerPinnedOpen) {
+    drawer.classList.add('is-open');
   }
-
-  return `${distanceMeters.toFixed(0)} m`;
 }
 
-function formatArea(areaSqMeters) {
-  if (areaSqMeters >= 1000000) {
-    return `${(areaSqMeters / 1000000).toFixed(2)} km²`;
+function toggleDrawerForTab(tabName) {
+  const sameTab = activeDrawerTab === tabName;
+  const isOpen = drawer.classList.contains('is-open');
+  setDrawerTab(tabName, !sameTab || !isOpen);
+  if (sameTab && isOpen && !drawerPinnedOpen && window.innerWidth <= 1100) {
+    drawer.classList.remove('is-open');
   }
-
-  return `${areaSqMeters.toFixed(0)} m²`;
 }
 
-function renderMetricSummary(items) {
-  analysisSummaryEl.innerHTML = items.map((item) => `
-    <div class="metric-item">
-      <span class="metric-label">${escapeHtml(item.label)}</span>
-      <span class="metric-value">${escapeHtml(item.value)}</span>
-    </div>
-  `).join('');
+function setSearchVisibility(nextVisible) {
+  searchVisible = Boolean(nextVisible);
+  searchShell.classList.toggle('is-open', searchVisible);
+  searchToggleButton.classList.toggle('is-selected', searchVisible);
+  if (searchVisible) {
+    window.setTimeout(() => searchInput.focus(), 60);
+  }
 }
 
-function extractDisplayProperties(properties = {}) {
-  return Object.entries(properties)
-    .filter(([key, value]) => {
-      if (value === null || value === undefined || value === '') {
-        return false;
-      }
-
-      const normalized = key.toLowerCase();
-      return !['geom', 'geometry', 'wkb_geometry', 'feature', 'shape_leng', 'shape_area'].includes(normalized);
-    })
-    .slice(0, 18);
+function updateCoordinateStatus(latlng) {
+  coordinateStatusEl.textContent = formatCoordinate(latlng);
 }
 
-function showIdentifyResult(title, properties) {
-  const rows = extractDisplayProperties(properties);
-  identifyStatusEl.textContent = title;
-
-  if (!rows.length) {
-    identifyContentEl.innerHTML = '<div class="identify-empty">This feature has no display-ready attributes.</div>';
+function renderTooltip(button) {
+  const title = button?.dataset?.tooltipTitle;
+  const description = button?.dataset?.tooltipDesc;
+  if (!title || window.innerWidth <= 1100) {
+    tooltipEl.classList.remove('is-visible');
+    tooltipEl.setAttribute('aria-hidden', 'true');
     return;
   }
 
-  identifyContentEl.innerHTML = `
-    <table class="identify-table">
-      <tbody>
-        ${rows.map(([key, value]) => `
-          <tr>
-            <th>${escapeHtml(key)}</th>
-            <td>${escapeHtml(value)}</td>
-          </tr>
-        `).join('')}
-      </tbody>
-    </table>
-  `;
+  tooltipEl.innerHTML = `<strong>${escapeHtml(title)}</strong><span>${escapeHtml(description || '')}</span>`;
+  const rect = button.getBoundingClientRect();
+  const railRect = button.closest('.tool-rail').getBoundingClientRect();
+  tooltipEl.style.top = `${rect.top - railRect.top + rect.height / 2 - 24}px`;
+  tooltipEl.classList.add('is-visible');
+  tooltipEl.setAttribute('aria-hidden', 'false');
+}
+
+function hideTooltip() {
+  tooltipEl.classList.remove('is-visible');
+  tooltipEl.setAttribute('aria-hidden', 'true');
+}
+
+function setActiveTool(tool) {
+  activeTool = tool;
+  toolButtons.forEach((button) => {
+    button.classList.toggle('is-selected', button.dataset.tool === tool);
+  });
+  toolStatusEl.textContent = `Tool: ${TOOL_LABELS[tool] || tool}`;
+  map.getContainer().style.cursor = tool === 'pan' ? 'grab' : 'crosshair';
+
+  if (tool === 'find-catchment-point') setSearchVisibility(true);
+  if (needsInfoDrawer(tool)) setDrawerTab('info', true);
+  updateInfoSummary();
+}
+
+function identifyRowsFromProperties(properties) {
+  return Object.entries(properties || {})
+    .filter(([, value]) => value !== null && value !== '' && value !== undefined)
+    .slice(0, 14)
+    .map(([key, value]) => `<tr><th>${escapeHtml(key)}</th><td>${escapeHtml(value)}</td></tr>`)
+    .join('');
+}
+function showInfoPanel(title, properties, contextText = '') {
+  const rows = identifyRowsFromProperties(properties);
+  identifyStatusEl.textContent = contextText || 'Feature details loaded.';
+  identifyContentEl.innerHTML = rows
+    ? `<div class="metric-list"><div class="metric-item"><span class="metric-label">Feature</span><span class="metric-value">${escapeHtml(title)}</span></div></div><table class="identify-table"><tbody>${rows}</tbody></table>`
+    : `<div class="identify-empty">No attributes available for ${escapeHtml(title)}.</div>`;
+  setDrawerTab('info', true);
 }
 
 function bindIdentify(layer, title, properties) {
   layer.on('click', (event) => {
-    if (event?.originalEvent) {
-      L.DomEvent.stopPropagation(event.originalEvent);
-    }
-
-    if (activeTool !== 'identify') {
-      return;
-    }
-
-    showIdentifyResult(title, properties);
+    if (activeTool !== 'identify') return;
+    L.DomEvent.stopPropagation(event);
+    const latlng = event.latlng || layer.getBounds?.().getCenter?.() || null;
+    const merged = latlng ? { ...properties, latitude: latlng.lat.toFixed(6), longitude: latlng.lng.toFixed(6) } : properties;
+    showInfoPanel(title, merged, `Identify result at ${formatCoordinate(latlng)}.`);
   });
-}
-
-function bringLayerToFront(layer) {
-  if (!layer) {
-    return;
-  }
-
-  if (typeof layer.eachLayer === 'function') {
-    layer.eachLayer((child) => {
-      if (typeof child.bringToFront === 'function') {
-        child.bringToFront();
-      }
-    });
-  }
-
-  if (typeof layer.bringToFront === 'function') {
-    layer.bringToFront();
-  }
-}
-
-function zoomToLayer(layer) {
-  if (!layer) {
-    return;
-  }
-
-  const bounds = typeof layer.getBounds === 'function' ? layer.getBounds() : null;
-  if (bounds && bounds.isValid()) {
-    map.fitBounds(bounds, { padding: [24, 24] });
-  }
-}
-
-function updateCursor() {
-  const cursor = activeTool === 'pan' ? '' : 'crosshair';
-  map.getContainer().style.cursor = cursor;
-}
-
-function updateToolButtons() {
-  toolButtons.forEach((button) => {
-    button.classList.toggle('is-selected', button.dataset.tool === activeTool);
-  });
-}
-
-function updateToolStatus(extraText = '') {
-  const label = TOOL_LABELS[activeTool] || activeTool;
-  toolStatusEl.textContent = extraText || `Active tool: ${label}`;
 }
 
 function clearPreview() {
   previewLayer.clearLayers();
-  sketchState = [];
 }
 
-function updateSketchPreview() {
-  previewLayer.clearLayers();
-
-  if (!sketchState.length) {
-    return;
-  }
-
-  sketchState.forEach((latlng) => {
-    L.circleMarker(latlng, {
-      radius: 5,
-      color: '#f8fafc',
-      weight: 1.5,
-      fillColor: '#0ea5e9',
-      fillOpacity: 1
-    }).addTo(previewLayer);
-  });
-
-  if (['draw-line', 'measure-line'].includes(activeTool) && sketchState.length >= 2) {
-    L.polyline(sketchState, {
-      color: '#8b5cf6',
-      weight: 3,
-      dashArray: '8 8'
-    }).addTo(previewLayer);
-  }
-
-  if (['draw-area', 'measure-area'].includes(activeTool)) {
-    if (sketchState.length >= 3) {
-      L.polygon(sketchState, {
-        color: '#f59e0b',
-        weight: 2,
-        fillColor: '#fbbf24',
-        fillOpacity: 0.15
-      }).addTo(previewLayer);
-    } else if (sketchState.length >= 2) {
-      L.polyline(sketchState, {
-        color: '#f59e0b',
-        weight: 2,
-        dashArray: '6 6'
-      }).addTo(previewLayer);
-    }
-  }
+function clearEditHandles() {
+  editHandleLayer.clearLayers();
 }
 
-function updateMeasurementPreview() {
-  if (!['measure-line', 'measure-area'].includes(activeTool) || !sketchState.length) {
-    return;
-  }
-
-  if (activeTool === 'measure-line') {
-    const points = sketchState.map((latlng) => ({ lat: latlng.lat, lng: latlng.lng }));
-    const distance = points.length >= 2 ? calculateRouteDistance(points) : 0;
-
-    renderMetricSummary([
-      { label: 'Tool', value: 'Measure Line' },
-      { label: 'Vertices', value: `${points.length}` },
-      { label: 'Current Length', value: points.length >= 2 ? formatDistance(distance) : 'Add 2+ points' }
-    ]);
-  }
-
-  if (activeTool === 'measure-area') {
-    const points = sketchState.map((latlng) => ({ lat: latlng.lat, lng: latlng.lng }));
-    const distance = points.length >= 2 ? calculateRouteDistance(points) : 0;
-    const area = points.length >= 3 ? calculatePolygonArea(points) : 0;
-
-    renderMetricSummary([
-      { label: 'Tool', value: 'Measure Area' },
-      { label: 'Vertices', value: `${points.length}` },
-      { label: 'Perimeter', value: points.length >= 2 ? formatDistance(distance) : 'Add 2+ points' },
-      { label: 'Area', value: points.length >= 3 ? formatArea(area) : 'Add 3+ points' }
-    ]);
-  }
-}
-
-function setActiveTool(toolName) {
-  activeTool = toolName;
+function renderPreview(points) {
   clearPreview();
-  updateToolButtons();
-  updateCursor();
-  updateToolStatus();
-
-  if (toolName === 'identify') {
-    identifyStatusEl.textContent = 'Identify mode active. Click a feature to inspect its attributes.';
-  }
-
-  if (toolName === 'pan') {
-    renderMetricSummary([
-      { label: 'Status', value: 'Pan mode active. Choose another tool to sketch, measure, or identify.' }
-    ]);
+  if (!points.length) return;
+  const options = { color: '#38bdf8', weight: 2.2, dashArray: '6 6' };
+  if (activeTool === 'measure-area' || activeTool === 'find-catchment-area') {
+    if (points.length >= 3) {
+      L.polygon(points, { ...options, fillColor: '#38bdf8', fillOpacity: 0.14 }).addTo(previewLayer);
+    } else {
+      L.polyline(points, options).addTo(previewLayer);
+    }
+  } else {
+    L.polyline(points, options).addTo(previewLayer);
   }
 }
 
-function createSketchProperties(typeLabel, latLngs) {
-  const points = latLngs.map((latlng) => ({ lat: latlng.lat, lng: latlng.lng }));
-  const properties = {
-    tool: typeLabel,
-    vertices: latLngs.length,
-    created_at: new Date().toISOString()
+function vertexIcon() {
+  return L.divIcon({ className: 'vertex-handle-icon', html: '<span></span>', iconSize: [16, 16], iconAnchor: [8, 8] });
+}
+
+function syncEditableLayer(entry) {
+  entry.layer.setLatLngs(entry.isPolygon ? [entry.points] : entry.points);
+  if (entry.isMeasure) {
+    const distance = lineDistance(entry.points);
+    const area = entry.isPolygon ? polygonAreaSquareMeters(entry.points) : 0;
+    entry.layer.feature = {
+      type: 'Feature',
+      properties: {
+        tool: entry.tool,
+        vertices: entry.points.length,
+        distance_m: Number(distance.toFixed(2)),
+        area_m2: Number(area.toFixed(2))
+      },
+      geometry: entry.layer.toGeoJSON().geometry
+    };
+  }
+}
+
+function attachEditHandles(entry) {
+  clearEditHandles();
+  currentEditableTarget = entry;
+  entry.points.forEach((point, index) => {
+    const marker = L.marker(point, {
+      draggable: true,
+      icon: vertexIcon(),
+      riseOnHover: true
+    }).addTo(editHandleLayer);
+
+    marker.on('drag', (event) => {
+      entry.points[index] = event.target.getLatLng();
+      syncEditableLayer(entry);
+      updateInfoSummary();
+    });
+  });
+}
+
+function attachEditableLayer(layer, points, options = {}) {
+  const entry = {
+    layer,
+    points: points.map((point) => L.latLng(point.lat, point.lng)),
+    isPolygon: Boolean(options.isPolygon),
+    isMeasure: Boolean(options.isMeasure),
+    tool: options.tool || activeTool
   };
 
-  if (latLngs.length >= 2) {
-    properties.length = formatDistance(calculateRouteDistance(points));
-  }
+  layer.on('click', () => {
+    attachEditHandles(entry);
+  });
 
-  if (latLngs.length >= 3) {
-    properties.area = formatArea(calculatePolygonArea(points));
-  }
-
-  return properties;
+  attachEditHandles(entry);
+  return entry;
 }
 
-function addSketchFeature(type, latLngs) {
-  const featureName = `${type} ${sketchCounter}`;
-  const properties = createSketchProperties(type, latLngs);
-  let featureLayer;
+function getInfoMetrics() {
+  const metrics = [];
+  metrics.push({ label: 'Tool', value: TOOL_LABELS[activeTool] || activeTool });
+  metrics.push({ label: 'Cursor', value: formatCoordinate(lastCursorLatLng) });
 
-  if (type === 'Line') {
-    featureLayer = L.polyline(latLngs, {
-      color: '#8b5cf6',
-      weight: 3,
-      opacity: 0.92
-    });
-  } else {
-    featureLayer = L.polygon(latLngs, {
-      color: '#f59e0b',
-      weight: 2,
-      opacity: 0.95,
-      fillColor: '#fbbf24',
-      fillOpacity: 0.16
-    });
+  if (sketchState.length) {
+    metrics.push({ label: 'Vertices', value: String(sketchState.length) });
+    metrics.push({ label: 'Length', value: formatDistanceLabel(lineDistance(sketchState)) });
+    if (activeTool === 'measure-area' || activeTool === 'find-catchment-area') {
+      metrics.push({ label: 'Area', value: formatAreaLabel(polygonAreaSquareMeters(sketchState)) });
+    }
+  } else if (selectedCatchment) {
+    metrics.push({ label: 'DAS', value: selectedCatchment.namaDas || 'Selected DAS' });
+    metrics.push({ label: 'Work Area', value: selectedCatchment.wilKerja || '-' });
   }
 
-  featureLayer.bindPopup(`<b>${featureName}</b>`).addTo(sketchLayer);
-  bindIdentify(featureLayer, `Sketch: ${featureName}`, properties);
-  sketchCounter += 1;
-  zoomToLayer(featureLayer);
+  return metrics;
 }
 
-function addMeasurementFeature(type, latLngs) {
-  const properties = createSketchProperties(type, latLngs);
-  let featureLayer;
-
-  if (type === 'Measure Line') {
-    featureLayer = L.polyline(latLngs, {
-      color: '#ec4899',
-      weight: 3,
-      dashArray: '10 6',
-      opacity: 0.95
-    });
-  } else {
-    featureLayer = L.polygon(latLngs, {
-      color: '#14b8a6',
-      weight: 2,
-      opacity: 0.95,
-      fillColor: '#2dd4bf',
-      fillOpacity: 0.12
-    });
-  }
-
-  featureLayer.bindPopup(`<b>${type}</b>`).addTo(measurementLayer);
-  bindIdentify(featureLayer, type, properties);
-  zoomToLayer(featureLayer);
-
-  const summaryItems = [
-    { label: 'Tool', value: type },
-    { label: 'Vertices', value: `${latLngs.length}` }
-  ];
-
-  if (properties.length) {
-    summaryItems.push({ label: type === 'Measure Area' ? 'Perimeter' : 'Length', value: properties.length });
-  }
-
-  if (properties.area) {
-    summaryItems.push({ label: 'Area', value: properties.area });
-  }
-
-  renderMetricSummary(summaryItems);
+function updateInfoSummary() {
+  const metrics = getInfoMetrics();
+  analysisSummaryEl.innerHTML = metrics.map((metric) => (
+    `<div class="metric-item"><span class="metric-label">${escapeHtml(metric.label)}</span><span class="metric-value">${escapeHtml(metric.value)}</span></div>`
+  )).join('');
 }
 
-function finishActiveTool() {
-  if (!['draw-line', 'draw-area', 'measure-line', 'measure-area'].includes(activeTool)) {
-    updateToolStatus(`Active tool: ${TOOL_LABELS[activeTool]} | Nothing to finish`);
+function renderCandidateList(candidates, sourceLabel = '') {
+  currentCatchmentCandidates = candidates;
+  if (!candidates.length) {
+    identifyContentEl.innerHTML = '<div class="identify-empty">No DAS candidates available yet.</div>';
+    identifyStatusEl.textContent = sourceLabel ? `No DAS candidates from ${sourceLabel}.` : 'No DAS candidates yet.';
     return;
   }
 
-  if (['draw-line', 'measure-line'].includes(activeTool) && sketchState.length < 2) {
-    updateToolStatus(`Active tool: ${TOOL_LABELS[activeTool]} | Need at least 2 points`);
-    return;
-  }
-
-  if (['draw-area', 'measure-area'].includes(activeTool) && sketchState.length < 3) {
-    updateToolStatus(`Active tool: ${TOOL_LABELS[activeTool]} | Need at least 3 points`);
-    return;
-  }
-
-  const latLngs = [...sketchState];
-
-  if (activeTool === 'draw-line') {
-    addSketchFeature('Line', latLngs);
-  }
-
-  if (activeTool === 'draw-area') {
-    addSketchFeature('Area', latLngs);
-  }
-
-  if (activeTool === 'measure-line') {
-    addMeasurementFeature('Measure Line', latLngs);
-  }
-
-  if (activeTool === 'measure-area') {
-    addMeasurementFeature('Measure Area', latLngs);
-  }
-
-  clearPreview();
-  updateToolStatus(`Active tool: ${TOOL_LABELS[activeTool]} | Sketch finished`);
+  identifyStatusEl.textContent = sourceLabel ? `${candidates.length} DAS candidate(s) from ${sourceLabel}. Pick one to highlight.` : `${candidates.length} DAS candidate(s) found.`;
+  identifyContentEl.innerHTML = `<div class="candidate-list">${candidates.map((candidate, index) => {
+    const areaValue = candidate.properties?.Luas_km2 || candidate.properties?.luas_km2 || candidate.properties?.Luas || '-';
+    return `<button type="button" class="candidate-card" data-candidate-index="${index}"><strong>${escapeHtml(candidate.namaDas)}</strong><span>${escapeHtml(candidate.wilKerja || '-')}</span><small>Luas: ${escapeHtml(areaValue)}</small></button>`;
+  }).join('')}</div>`;
 }
 
-function cancelActiveTool() {
-  clearPreview();
-  updateToolStatus(`Active tool: ${TOOL_LABELS[activeTool]} | Sketch cleared`);
-}
-
-async function savePointLocation(latlng) {
-  const name = prompt('Location name?');
-  if (!name) {
+function renderSearchResults(candidates) {
+  if (!candidates.length) {
+    searchResultsEl.innerHTML = '<div class="search-empty">No DAS candidates found.</div>';
     return;
   }
+
+  searchResultsEl.innerHTML = candidates.map((candidate, index) => (
+    `<button type="button" class="search-result" data-candidate-index="${index}"><strong>${escapeHtml(candidate.namaDas)}</strong><span>${escapeHtml(candidate.wilKerja || '-')}</span></button>`
+  )).join('');
+}
+
+function normalizeFeatureCollection(features, name) {
+  return { type: 'FeatureCollection', name, features: Array.isArray(features) ? features : [] };
+}
+
+async function loadHydrologyForCatchment(feature) {
+  selectedWaterLayer.clearLayers();
+  selectedWaterwaysLayer.clearLayers();
+
+  const response = await fetch(`${API_BASE}/api/catchments/hydrology`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ catchmentGeometry: feature.geometry })
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(payload?.details || payload?.error || `Hydrology request failed (${response.status})`);
+  }
+
+  selectedWaterLayer.addData(normalizeFeatureCollection(payload?.water?.features, 'selected-das-water'));
+  selectedWaterwaysLayer.addData(normalizeFeatureCollection(payload?.waterways?.features, 'selected-das-waterways'));
+}
+
+async function selectCatchmentCandidate(candidate) {
+  if (!candidate?.feature) return;
+  selectedCatchment = candidate;
+  selectedCatchmentLayer.clearLayers();
+  selectedCatchmentLayer.addData(candidate.feature);
+  const bounds = selectedCatchmentLayer.getBounds();
+  if (bounds?.isValid?.()) {
+    map.fitBounds(bounds, { padding: [36, 36] });
+  }
+
+  setDrawerTab('info', true);
+  identifyStatusEl.textContent = `Selected DAS: ${candidate.namaDas}`;
+  showInfoPanel(candidate.namaDas, {
+    ...candidate.properties,
+    nama_Das: candidate.namaDas,
+    wil_kerja: candidate.wilKerja
+  }, 'Selected catchment details.');
+  updateInfoSummary();
 
   try {
     setLoading(true);
-    const response = await fetch(`${API_BASE}/api/locations`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        name,
-        lat: latlng.lat,
-        lng: latlng.lng
-      })
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to save location (${response.status})`);
-    }
-
-    await loadLocations();
-    renderMetricSummary([
-      { label: 'Point Saved', value: name },
-      { label: 'Latitude', value: `${latlng.lat.toFixed(6)}` },
-      { label: 'Longitude', value: `${latlng.lng.toFixed(6)}` }
-    ]);
+    await loadHydrologyForCatchment(candidate.feature);
   } catch (error) {
     console.error(error);
-    alert('Could not save the clicked location.');
+    alert(`Could not select DAS. ${error.message}`);
   } finally {
     setLoading(false);
   }
 }
 
-function handleSketchToolClick(latlng) {
-  sketchState.push(latlng);
-  updateSketchPreview();
-  updateMeasurementPreview();
-  updateToolStatus(`Active tool: ${TOOL_LABELS[activeTool]} | Vertices: ${sketchState.length}`);
-}
-
-function getLayerStyle(layerName) {
-  const normalized = layerName.toLowerCase();
-
-  if (normalized.includes('waterways')) {
-    return {
-      color: '#2563eb',
-      weight: 2.2,
-      opacity: 0.95
-    };
-  }
-
-  if (normalized.includes('water')) {
-    return {
-      color: '#38bdf8',
-      weight: 1.4,
-      opacity: 0.95,
-      fillColor: '#7dd3fc',
-      fillOpacity: 0.35
-    };
-  }
-
-  if (normalized.includes('natural')) {
-    return {
-      color: '#16a34a',
-      weight: 1.2,
-      opacity: 0.9,
-      fillColor: '#86efac',
-      fillOpacity: 0.24
-    };
-  }
-
-  if (normalized.includes('landuse')) {
-    return {
-      color: '#f59e0b',
-      weight: 1.2,
-      opacity: 0.85,
-      fillColor: '#fcd34d',
-      fillOpacity: 0.18
-    };
-  }
-
-  return {
-    color: '#0ea5e9',
-    weight: 2,
-    opacity: 0.95,
-    fillColor: '#38bdf8',
-    fillOpacity: 0.22
-  };
-}
-
-async function loadLocations() {
-  setLoading(true);
-  reloadLocationsButton.disabled = true;
-
-  try {
-    const res = await fetch(`${API_BASE}/api/locations`);
-    if (!res.ok) {
-      throw new Error(`Failed to load locations (${res.status})`);
-    }
-
-    locationsCache = await res.json();
-    locationLayer.clearLayers();
-
-    locationsCache.forEach((loc, index) => {
-      const marker = L.marker([loc.lat, loc.lng])
-        .bindPopup(`<b>${escapeHtml(loc.name)}</b><br>Point ${index + 1}`)
-        .addTo(locationLayer);
-
-      bindIdentify(marker, `Location: ${loc.name}`, {
-        name: loc.name,
-        latitude: loc.lat,
-        longitude: loc.lng,
-        order: index + 1
-      });
-    });
-  } catch (error) {
-    console.error(error);
-    alert('Could not load locations. Check the server and try again.');
-  } finally {
-    reloadLocationsButton.disabled = false;
-    setLoading(false);
-  }
-}
-
-function runLocationAnalysis() {
-  measurementLayer.clearLayers();
-
-  if (locationsCache.length < 2) {
-    renderMetricSummary([
-      { label: 'Status', value: 'At least 2 location points are needed for distance and route analysis.' }
-    ]);
+async function runCatchmentSearch(rawText) {
+  const searchText = String(rawText || '').trim();
+  if (searchText.length < 2) {
+    searchStatusEl.textContent = 'Type at least 2 characters to search DAS.';
+    renderSearchResults([]);
+    renderCandidateList([], 'search');
     return;
   }
 
-  const latLngs = locationsCache.map((loc) => L.latLng(loc.lat, loc.lng));
-  const routeDistance = calculateRouteDistance(locationsCache);
-  const polygonArea = calculatePolygonArea(locationsCache);
+  const requestToken = ++candidateRequestToken;
+  setLoading(true);
+  try {
+    const response = await fetch(`${API_BASE}/api/catchments/search?q=${encodeURIComponent(searchText)}&limit=${SEARCH_RESULT_LIMIT}`);
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.details || payload?.error || `Search failed (${response.status})`);
+    if (requestToken !== candidateRequestToken) return;
 
-  const routeLine = L.polyline(latLngs, {
-    color: '#8b5cf6',
-    weight: 3,
-    opacity: 0.9,
-    dashArray: '8 8'
-  }).addTo(measurementLayer);
-
-  bindIdentify(routeLine, 'Location Route Analysis', {
-    points_used: locationsCache.length,
-    total_route: formatDistance(routeDistance),
-    enclosed_area: locationsCache.length >= 3 ? formatArea(polygonArea) : 'Need 3+ points'
-  });
-
-  if (locationsCache.length >= 3) {
-    const areaPolygon = L.polygon(latLngs, {
-      color: '#f59e0b',
-      weight: 2,
-      opacity: 0.9,
-      fillColor: '#fbbf24',
-      fillOpacity: 0.14
-    }).addTo(measurementLayer);
-
-    bindIdentify(areaPolygon, 'Location Area Analysis', {
-      points_used: locationsCache.length,
-      total_route: formatDistance(routeDistance),
-      enclosed_area: formatArea(polygonArea)
-    });
+    const candidates = payload?.candidates || [];
+    renderSearchResults(candidates);
+    renderCandidateList(candidates, `search: ${searchText}`);
+    searchStatusEl.textContent = candidates.length ? `${candidates.length} DAS candidate(s) found.` : `No DAS found for "${searchText}".`;
+    setSearchVisibility(true);
+    setDrawerTab('info', true);
+  } catch (error) {
+    console.error(error);
+    searchStatusEl.textContent = `Search failed: ${error.message}`;
+    renderSearchResults([]);
+    renderCandidateList([], 'search');
+  } finally {
+    setLoading(false);
   }
-
-  zoomToLayer(routeLine);
-
-  renderMetricSummary([
-    { label: 'Points Used', value: `${locationsCache.length}` },
-    { label: 'Total Route', value: formatDistance(routeDistance) },
-    { label: 'Enclosed Area', value: locationsCache.length >= 3 ? formatArea(polygonArea) : 'Need 3+ points' },
-    { label: 'Analysis Type', value: 'Straight-line route and polygon area from current location order' }
-  ]);
 }
 
-function clearWorkspaceAnalysis() {
-  measurementLayer.clearLayers();
-  previewLayer.clearLayers();
-  renderMetricSummary([
-    { label: 'Status', value: 'Analysis cleared. Select a tool and interact with the map.' }
-  ]);
+async function queryCatchmentsByPoint(latlng) {
+  setLoading(true);
+  try {
+    const response = await fetch(`${API_BASE}/api/catchments/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'point', point: { lat: latlng.lat, lng: latlng.lng }, limit: 10 })
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.details || payload?.error || `Point DAS query failed (${response.status})`);
+
+    const candidates = payload?.candidates || [];
+    renderSearchResults(candidates);
+    renderCandidateList(candidates, `point ${formatCoordinate(latlng)}`);
+    searchStatusEl.textContent = 'Point DAS query completed.';
+    setSearchVisibility(true);
+    setDrawerTab('info', true);
+  } catch (error) {
+    console.error(error);
+    alert(`Point DAS query failed. ${error.message}`);
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function queryCatchmentsByArea(geometry) {
+  setLoading(true);
+  try {
+    const response = await fetch(`${API_BASE}/api/catchments/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'geometry', geometry, limit: 12 })
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.details || payload?.error || `Area DAS query failed (${response.status})`);
+
+    const candidates = payload?.candidates || [];
+    renderSearchResults(candidates);
+    renderCandidateList(candidates, 'drawn area');
+    searchStatusEl.textContent = 'Area DAS query completed.';
+    setSearchVisibility(true);
+    setDrawerTab('info', true);
+  } catch (error) {
+    console.error(error);
+    alert(`Area DAS query failed. ${error.message}`);
+  } finally {
+    setLoading(false);
+  }
+}
+function titleCase(value) {
+  return String(value || '').replaceAll('-', ' ').replaceAll('_', ' ').replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function getLayerStyle(category) {
+  if (category === 'natural') return { color: '#16a34a', weight: 1.2, opacity: 0.9, fillColor: '#86efac', fillOpacity: 0.22 };
+  if (category === 'landuse') return { color: '#d97706', weight: 1.2, opacity: 0.88, fillColor: '#fbbf24', fillOpacity: 0.18 };
+  if (category === 'impact') return { color: '#dc2626', weight: 1.5, opacity: 0.92, fillColor: '#fca5a5', fillOpacity: 0.22 };
+  return { color: '#0ea5e9', weight: 1.6, opacity: 0.9, fillColor: '#7dd3fc', fillOpacity: 0.2 };
+}
+
+function describeLayerGroup(layerId) {
+  if (layerId === '20260131-area-terdampak') {
+    return { key: 'impact-area-terdampak', title: 'Affected Area', meta: 'Impact / disturbance layer', category: 'impact', order: 'zz-impact' };
+  }
+
+  const parts = layerId.split('_');
+  const region = parts[0] || 'general';
+  const category = layerId.includes('landuse') ? 'landuse' : layerId.includes('natural') ? 'natural' : 'other';
+  return {
+    key: `${region}-${category}`,
+    title: `${titleCase(region)} ${titleCase(category)}`,
+    meta: `${titleCase(category)} features in ${titleCase(region)}`,
+    category,
+    order: `${region}-${category}`
+  };
+}
+
+function createComplementaryRenderer(group) {
+  return L.geoJSON(null, {
+    style: () => getLayerStyle(group.category),
+    pointToLayer: (feature, latlng) => L.circleMarker(latlng, { radius: 6, color: '#0f172a', weight: 1.5, fillColor: '#38bdf8', fillOpacity: 0.9 }),
+    onEachFeature: (feature, featureLayer) => {
+      const properties = feature?.properties || {};
+      const name = properties.name || properties.title || properties.NAMOBJ || group.title;
+      featureLayer.bindPopup(`<b>${escapeHtml(name)}</b>`);
+      bindIdentify(featureLayer, `${group.title}: ${name}`, properties);
+    }
+  });
+}
+
+async function refreshLayerGroup(groupKey, showSpinner = false) {
+  const group = complementaryGroups.get(groupKey);
+  if (!group) return null;
+  let renderer = complementaryLayers.get(groupKey);
+  if (!renderer) {
+    renderer = createComplementaryRenderer(group);
+    complementaryLayers.set(groupKey, renderer);
+  }
+
+  try {
+    if (showSpinner) setLoading(true);
+    const payloads = await Promise.all(group.layers.map(async (layer) => {
+      const response = await fetch(`${API_BASE}${layer.apiPath}`);
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(payload?.details || payload?.error || `Layer request failed (${response.status})`);
+      return payload;
+    }));
+    renderer.clearLayers();
+    payloads.forEach((payload) => renderer.addData(payload));
+    return renderer;
+  } finally {
+    if (showSpinner) setLoading(false);
+  }
+}
+
+async function toggleLayerGroup(groupKey, enabled) {
+  const existingLayer = complementaryLayers.get(groupKey);
+  if (!enabled) {
+    if (existingLayer) map.removeLayer(existingLayer);
+    return;
+  }
+
+  try {
+    const renderer = await refreshLayerGroup(groupKey, true);
+    if (renderer && !map.hasLayer(renderer)) renderer.addTo(map);
+    renderer?.bringToFront?.();
+  } catch (error) {
+    console.error(error);
+    alert(`Could not load layer group. ${error.message}`);
+    const checkbox = document.querySelector(`input[data-layer-group="${groupKey}"]`);
+    if (checkbox) checkbox.checked = false;
+  }
+}
+
+function zoomToLayerGroup(groupKey) {
+  const renderer = complementaryLayers.get(groupKey);
+  const bounds = renderer?.getBounds?.();
+  if (bounds?.isValid?.()) map.fitBounds(bounds, { padding: [24, 24] });
 }
 
 async function fetchLayerList() {
-  layerStatusEl.textContent = 'Loading layer list...';
-
+  layerStatusEl.textContent = 'Loading complementary layer list...';
   try {
-    const res = await fetch(`${API_BASE}/api/layers`);
-    if (!res.ok) {
-      throw new Error(`Failed to load layers (${res.status})`);
-    }
+    const response = await fetch(`${API_BASE}/api/layers`);
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.details || payload?.error || `Layer list failed (${response.status})`);
 
-    const payload = await res.json();
-    const layers = Array.isArray(payload.layers) ? payload.layers : [];
+    const complementary = (payload?.layers || []).filter((layer) => {
+      const id = layer.id || '';
+      return id !== 'batas_das_klhk' && !id.includes('waterways') && !id.includes('water_a_');
+    });
 
-    layerListEl.innerHTML = '';
-    layerMeta.clear();
+    complementaryGroups.clear();
+    complementary.forEach((layer) => {
+      const group = describeLayerGroup(layer.id);
+      if (!complementaryGroups.has(group.key)) {
+        complementaryGroups.set(group.key, { ...group, layers: [] });
+      }
+      complementaryGroups.get(group.key).layers.push(layer);
+    });
 
-    if (!layers.length) {
-      layerStatusEl.textContent = 'No layers returned by the API.';
-      layerListEl.innerHTML = '<div class="layer-empty">Add layers in Supabase and expose them through /api/layers.</div>';
+    const groups = Array.from(complementaryGroups.values()).sort((left, right) => left.order.localeCompare(right.order));
+    if (!groups.length) {
+      layerStatusEl.textContent = 'No complementary layers available.';
+      layerListEl.innerHTML = '<div class="layer-empty">No complementary layers were returned by the server.</div>';
       return;
     }
 
-    layerStatusEl.textContent = `${layers.length} layer tables available.`;
-
-    layers.forEach((layer) => {
-      layerMeta.set(layer.id, layer);
-
-      const item = document.createElement('div');
-      item.className = 'layer-item';
-
-      const checkboxId = `layer-${layer.id}`;
-      item.innerHTML = `
+    layerStatusEl.textContent = `${groups.length} grouped layer set(s) available.`;
+    layerListEl.innerHTML = groups.map((group) => (
+      `<div class="layer-group-item">
         <div class="layer-topline">
-          <input type="checkbox" id="${checkboxId}" data-layer="${layer.id}">
-          <label for="${checkboxId}">
-            <span class="layer-title">${escapeHtml(layer.id)}</span>
-            <span class="layer-meta">${escapeHtml(layer.apiPath)}</span>
+          <input id="layer-group-${escapeHtml(group.key)}" type="checkbox" data-layer-group="${escapeHtml(group.key)}">
+          <label for="layer-group-${escapeHtml(group.key)}">
+            <span class="layer-title">${escapeHtml(group.title)}</span>
+            <span class="layer-meta">${escapeHtml(group.meta)} · ${group.layers.length} source layer(s)</span>
           </label>
+          <div class="layer-actions">
+            <button type="button" class="layer-icon-button" data-layer-front="${escapeHtml(group.key)}" title="Bring to front">${GROUP_ACTION_ICONS.front}</button>
+            <button type="button" class="layer-icon-button" data-layer-zoom="${escapeHtml(group.key)}" title="Zoom to layer">${GROUP_ACTION_ICONS.zoom}</button>
+          </div>
         </div>
-        <div class="layer-actions">
-          <button type="button" class="mini-button" data-action="front" data-layer="${layer.id}">Bring Front</button>
-          <button type="button" class="mini-button" data-action="zoom" data-layer="${layer.id}">Zoom</button>
-        </div>
-      `;
-
-      const checkbox = item.querySelector('input');
-      checkbox.addEventListener('change', () => toggleLayer(layer.id, checkbox.checked));
-
-      item.querySelector('[data-action="front"]').addEventListener('click', () => {
-        bringLayerToFront(activeLayers.get(layer.id));
-      });
-
-      item.querySelector('[data-action="zoom"]').addEventListener('click', () => {
-        zoomToLayer(activeLayers.get(layer.id));
-      });
-
-      layerListEl.appendChild(item);
-    });
+      </div>`
+    )).join('');
   } catch (error) {
     console.error(error);
-    layerStatusEl.textContent = 'Failed to load layers.';
-    layerListEl.innerHTML = '<div class="layer-empty">Could not fetch /api/layers. Make sure the backend is running.</div>';
+    layerStatusEl.textContent = `Failed to load layers: ${error.message}`;
+    layerListEl.innerHTML = '<div class="layer-empty">Could not load complementary layers.</div>';
   }
 }
 
-async function toggleLayer(layerName, enabled) {
-  const existingLayer = activeLayers.get(layerName);
+function clearSelectedCatchment() {
+  selectedCatchment = null;
+  currentCatchmentCandidates = [];
+  selectedCatchmentLayer.clearLayers();
+  selectedWaterLayer.clearLayers();
+  selectedWaterwaysLayer.clearLayers();
+  renderSearchResults([]);
+  renderCandidateList([], 'cleared');
+  searchStatusEl.textContent = 'Search a catchment, or use point/area tools.';
+  updateInfoSummary();
+}
 
-  if (!enabled) {
-    if (existingLayer) {
-      map.removeLayer(existingLayer);
-    }
+function finishActiveTool() {
+  if (!sketchState.length) return;
+
+  const points = sketchState.map((point) => L.latLng(point.lat, point.lng));
+  if (activeTool === 'find-catchment-area') {
+    const polygon = L.polygon(points);
+    const geometry = polygon.toGeoJSON().geometry;
+    clearPreview();
+    clearEditHandles();
+    sketchState = [];
+    updateInfoSummary();
+    queryCatchmentsByArea(geometry);
     return;
   }
 
-  if (existingLayer) {
-    existingLayer.addTo(map);
-    bringLayerToFront(existingLayer);
+  if (activeTool === 'draw-line') {
+    const line = L.polyline(points, { color: '#8b5cf6', weight: 3 }).addTo(sketchLayer);
+    attachEditableLayer(line, points, { isPolygon: false, isMeasure: false, tool: activeTool });
+  }
+
+  if (activeTool === 'measure-line') {
+    const line = L.polyline(points, { color: '#22c55e', weight: 3 }).addTo(measurementLayer);
+    attachEditableLayer(line, points, { isPolygon: false, isMeasure: true, tool: activeTool });
+  }
+
+  if (activeTool === 'measure-area' && points.length >= 3) {
+    const polygon = L.polygon(points, { color: '#22c55e', weight: 2.4, fillColor: '#86efac', fillOpacity: 0.18 }).addTo(measurementLayer);
+    attachEditableLayer(polygon, points, { isPolygon: true, isMeasure: true, tool: activeTool });
+  }
+
+  sketchState = [];
+  clearPreview();
+  updateInfoSummary();
+}
+
+function cancelActiveTool() {
+  sketchState = [];
+  clearPreview();
+  clearEditHandles();
+  currentEditableTarget = null;
+  updateInfoSummary();
+}
+
+function handleSketchToolClick(latlng) {
+  sketchState.push(L.latLng(latlng.lat, latlng.lng));
+  renderPreview(sketchState);
+  updateInfoSummary();
+}
+function initDrawer() {
+  drawer.classList.toggle('is-open', drawerPinnedOpen);
+}
+
+function initDrawerTabs() {
+  drawerTabButtons.forEach((button) => {
+    button.addEventListener('click', () => toggleDrawerForTab(button.dataset.drawerTab));
+  });
+}
+
+function initTooltips() {
+  document.querySelectorAll('.tool-button').forEach((button) => {
+    button.addEventListener('mouseenter', () => renderTooltip(button));
+    button.addEventListener('mouseleave', hideTooltip);
+    button.addEventListener('focus', () => renderTooltip(button));
+    button.addEventListener('blur', hideTooltip);
+  });
+}
+
+function handleMapClick(event) {
+  lastCursorLatLng = event.latlng;
+  updateCoordinateStatus(lastCursorLatLng);
+
+  if (activeTool === 'find-catchment-point') {
+    queryCatchmentsByPoint(event.latlng);
     return;
   }
 
-  const layerInfo = layerMeta.get(layerName);
-  const targetPath = layerInfo?.apiPath || `/api/layers/${layerName}`;
+  if (activeTool === 'identify') {
+    identifyStatusEl.textContent = `No mapped feature was hit at ${formatCoordinate(event.latlng)}.`;
+    identifyContentEl.innerHTML = '<div class="identify-empty">Click a visible feature to inspect its attributes.</div>';
+    setDrawerTab('info', true);
+    return;
+  }
 
-  try {
-    setLoading(true);
-    const res = await fetch(`${API_BASE}${targetPath}`);
-    if (!res.ok) {
-      throw new Error(`Failed to load ${layerName} (${res.status})`);
-    }
+  if (isSketchTool(activeTool)) {
+    handleSketchToolClick(event.latlng);
+  }
+}
 
-    const geojson = await res.json();
-    const leafletLayer = L.geoJSON(geojson, {
-      style: () => getLayerStyle(layerName),
-      pointToLayer: (feature, latlng) => L.circleMarker(latlng, {
-        radius: 6,
-        color: '#0f172a',
-        weight: 1.5,
-        fillColor: '#38bdf8',
-        fillOpacity: 0.9
-      }),
-      onEachFeature: (feature, featureLayer) => {
-        const properties = feature?.properties || {};
-        const name = properties.name || properties.title || properties.NAMOBJ || layerName;
-        featureLayer.bindPopup(`<b>${escapeHtml(name)}</b>`);
-        bindIdentify(featureLayer, `${layerName}: ${name}`, properties);
+function syncResponsiveState() {
+  if (window.innerWidth > 980) {
+    drawerPinnedOpen = true;
+    drawer.classList.add('is-open');
+  } else if (!needsInfoDrawer(activeTool)) {
+    drawerPinnedOpen = false;
+    drawer.classList.remove('is-open');
+  }
+  searchShell.classList.toggle('is-open', searchVisible);
+  hideTooltip();
+}
+
+searchForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  runCatchmentSearch(searchInput.value);
+});
+
+searchResultsEl.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-candidate-index]');
+  if (!button) return;
+  const candidate = currentCatchmentCandidates[Number(button.dataset.candidateIndex)];
+  selectCatchmentCandidate(candidate);
+});
+
+identifyContentEl.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-candidate-index]');
+  if (!button) return;
+  const candidate = currentCatchmentCandidates[Number(button.dataset.candidateIndex)];
+  selectCatchmentCandidate(candidate);
+});
+
+layerListEl.addEventListener('change', (event) => {
+  const checkbox = event.target.closest('[data-layer-group]');
+  if (!checkbox) return;
+  toggleLayerGroup(checkbox.dataset.layerGroup, checkbox.checked);
+});
+
+layerListEl.addEventListener('click', async (event) => {
+  const frontButton = event.target.closest('[data-layer-front]');
+  if (frontButton) {
+    const groupKey = frontButton.dataset.layerFront;
+    const renderer = complementaryLayers.get(groupKey);
+    if (!renderer) {
+      const checkbox = document.querySelector(`input[data-layer-group="${groupKey}"]`);
+      if (checkbox && !checkbox.checked) {
+        checkbox.checked = true;
+        await toggleLayerGroup(groupKey, true);
       }
-    });
-
-    activeLayers.set(layerName, leafletLayer);
-    leafletLayer.addTo(map);
-    bringLayerToFront(leafletLayer);
-  } catch (error) {
-    console.error(error);
-    alert(`Could not load layer: ${layerName}`);
-
-    const checkbox = document.querySelector(`input[data-layer="${layerName}"]`);
-    if (checkbox) {
-      checkbox.checked = false;
     }
-  } finally {
-    setLoading(false);
-  }
-}
-
-map.on('click', async (event) => {
-  if (activeTool === 'pan' || activeTool === 'identify') {
+    complementaryLayers.get(groupKey)?.bringToFront?.();
     return;
   }
 
-  if (activeTool === 'add-point') {
-    await savePointLocation(event.latlng);
-    return;
+  const zoomButton = event.target.closest('[data-layer-zoom]');
+  if (zoomButton) {
+    const groupKey = zoomButton.dataset.layerZoom;
+    const renderer = complementaryLayers.get(groupKey);
+    if (!renderer) {
+      const checkbox = document.querySelector(`input[data-layer-group="${groupKey}"]`);
+      if (checkbox && !checkbox.checked) {
+        checkbox.checked = true;
+        await toggleLayerGroup(groupKey, true);
+      }
+    }
+    zoomToLayerGroup(groupKey);
   }
-
-  handleSketchToolClick(event.latlng);
 });
 
 toolButtons.forEach((button) => {
-  button.addEventListener('click', () => {
-    setActiveTool(button.dataset.tool);
-  });
+  button.addEventListener('click', () => setActiveTool(button.dataset.tool));
 });
 
 finishToolButton.addEventListener('click', finishActiveTool);
 cancelToolButton.addEventListener('click', cancelActiveTool);
-reloadLocationsButton.addEventListener('click', loadLocations);
-runAnalysisButton.addEventListener('click', runLocationAnalysis);
-clearAnalysisButton.addEventListener('click', clearWorkspaceAnalysis);
+
+searchToggleButton.addEventListener('click', () => {
+  setSearchVisibility(!searchVisible);
+});
+
+layersToggleButton.addEventListener('click', () => {
+  toggleDrawerForTab('layers');
+});
+
+clearSelectionButton.addEventListener('click', () => {
+  clearSelectedCatchment();
+  cancelActiveTool();
+});
+
 printMapButton.addEventListener('click', () => {
   window.print();
 });
 
+drawerToggle.addEventListener('click', () => {
+  if (window.innerWidth > 980) {
+    drawerPinnedOpen = !drawerPinnedOpen;
+    drawer.classList.toggle('is-open', drawerPinnedOpen);
+    return;
+  }
+  drawer.classList.toggle('is-open');
+});
+
+map.on('mousemove', (event) => {
+  lastCursorLatLng = event.latlng;
+  updateCoordinateStatus(event.latlng);
+});
+map.on('click', handleMapClick);
+map.on('movestart', () => {
+  if (activeTool === 'pan') map.getContainer().style.cursor = 'grabbing';
+});
+map.on('moveend', () => {
+  if (activeTool === 'pan') map.getContainer().style.cursor = 'grab';
+});
+
+window.addEventListener('resize', syncResponsiveState);
+
+document.querySelector('[data-tool="pan"] .tool-icon').innerHTML = PAN_ICON;
+initDrawer();
+initDrawerTabs();
+initTooltips();
 setActiveTool('pan');
-loadLocations();
+setDrawerTab('layers', false);
+setSearchVisibility(false);
+updateCoordinateStatus(null);
+renderSearchResults([]);
+renderCandidateList([], 'startup');
+updateInfoSummary();
 fetchLayerList();
+
+
+
+

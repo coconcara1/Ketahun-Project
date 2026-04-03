@@ -2,77 +2,163 @@
 <html>
 <head>
   <title>Leaflet + Supabase</title>
-
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
 </head>
-
 <body>
-
-<div id="sidebar">
-  <div class="sidebar-header">
-    <h2>Spatial Workspace</h2>
-    <p>Choose a tool first, then interact with the map like a lightweight GIS workspace.</p>
-  </div>
-
-  <section class="panel">
-    <h3>Toolbar</h3>
-    <div id="tool-status" class="status">Active tool: Pan</div>
-    <div class="tool-grid">
-      <button type="button" class="tool-button is-selected" data-tool="pan">Pan</button>
-      <button type="button" class="tool-button" data-tool="identify">Identify</button>
-      <button type="button" class="tool-button" data-tool="add-point">Add Point</button>
-      <button type="button" class="tool-button" data-tool="draw-line">Draw Line</button>
-      <button type="button" class="tool-button" data-tool="draw-area">Draw Area</button>
-      <button type="button" class="tool-button" data-tool="measure-line">Measure Line</button>
-      <button type="button" class="tool-button" data-tool="measure-area">Measure Area</button>
-    </div>
-    <div class="button-grid compact-top">
-      <button id="finish-tool" type="button">Finish Tool</button>
-      <button id="cancel-tool" type="button" class="ghost-button">Cancel Tool</button>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h3>Workspace</h3>
-    <div class="button-grid">
-      <button id="reload-locations" type="button">Reload Locations</button>
-      <button id="run-analysis" type="button">Measure Locations</button>
-      <button id="clear-analysis" type="button" class="ghost-button">Clear Analysis</button>
-      <button id="print-map" type="button" class="ghost-button">Print Map / PDF</button>
-    </div>
-    <p class="panel-note">User-added lines and areas are local browser sketches for now. Points are still saved to the server via <code>locations</code>.</p>
-  </section>
-
-  <section class="panel">
-    <h3>Measurement</h3>
-    <div id="analysis-summary" class="metric-list">
-      <div class="metric-item">
-        <span class="metric-label">Status</span>
-        <span class="metric-value">Select a tool and interact with the map.</span>
+  <header class="topbar">
+    <div class="brand-block">
+      <button id="drawer-toggle" class="icon-toggle" type="button" aria-label="Toggle panels">
+        <span></span><span></span><span></span>
+      </button>
+      <div>
+        <h1>Ketahun Spatial Workspace</h1>
+        <p>Catchment-focused river mapping and analysis interface</p>
       </div>
     </div>
-  </section>
+    <nav class="main-nav">
+      <a href="/" class="nav-link is-active">Map</a>`r`n      <a href="/tutorials" class="nav-link">Tutorials</a>
+      <a href="https://www.linkedin.com" target="_blank" rel="noreferrer" class="nav-link">LinkedIn</a>
+      <a href="https://github.com" target="_blank" rel="noreferrer" class="nav-link">GitHub</a>
+    </nav>
+  </header>
 
-  <section class="panel">
-    <h3>Available Layers</h3>
-    <div id="layer-status" class="status">Loading layer list...</div>
-    <div id="layer-list" class="layer-list"></div>
-  </section>
+  <main class="app-shell">
+    <aside class="tool-rail">
+      <div class="rail-section rail-section-main">
+        <button type="button" class="tool-button is-selected" data-tool="pan" data-tooltip-title="Pan" data-tooltip-desc="Move around the map canvas.">
+          <span class="tool-icon"></span>
+        </button>
+        <button type="button" class="tool-button" data-tool="identify" data-tooltip-title="Identify" data-tooltip-desc="Inspect highlighted DAS and visible map features.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v-5m0-3h.01M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+        </button>
+      </div>
 
-  <section class="panel">
-    <h3>Identify Result</h3>
-    <div id="identify-status" class="status">Choose Identify, then click a watershed, POI, sketch, or location.</div>
-    <div id="identify-content" class="identify-empty">No feature selected.</div>
-  </section>
-</div>
+      <div class="rail-section rail-section-catchment">
+        <button type="button" class="tool-button" data-tool="find-catchment-point" data-tooltip-title="Find DAS by Point" data-tooltip-desc="Click the map to find candidate catchments.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-5-5.4-5-9a5 5 0 1 1 10 0c0 3.6-5 9-5 9Zm0-7.5a1.5 1.5 0 1 0 0-3a1.5 1.5 0 0 0 0 3Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        </button>
+        <button type="button" class="tool-button" data-tool="find-catchment-area" data-tooltip-title="Find DAS by Area" data-tooltip-desc="Draw an area to query intersecting catchments.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h9l4 7-7 5-8-4 2-8Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></span>
+        </button>
+      </div>
 
-<div id="map"></div>
+      <div class="rail-section rail-section-sketch">
+        <button type="button" class="tool-button" data-tool="draw-line" data-tooltip-title="Draw Line" data-tooltip-desc="Sketch an editable reference line on the map.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17l5-10 9 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5" cy="17" r="1.7"/><circle cx="10" cy="7" r="1.7"/><circle cx="19" cy="11" r="1.7"/></svg></span>
+        </button>
+        <button type="button" class="tool-button" data-tool="measure-line" data-tooltip-title="Measure Line" data-tooltip-desc="Measure editable segment distance.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16l12-12 4 4-12 12H4v-4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M13 7l4 4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></span>
+        </button>
+        <button type="button" class="tool-button" data-tool="measure-area" data-tooltip-title="Measure Area" data-tooltip-desc="Measure editable perimeter and enclosed area.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="2.8 2.8"/><path d="M9 9h6v6H9z" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></span>
+        </button>
+        <button id="finish-tool" type="button" class="tool-button action-icon" data-tooltip-title="Finish" data-tooltip-desc="Complete the active sketch or area query.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="m5 13 4 4L19 7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        </button>
+        <button id="cancel-tool" type="button" class="tool-button action-icon" data-tooltip-title="Cancel" data-tooltip-desc="Clear the current sketch preview.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></span>
+        </button>
+      </div>
 
-<div id="loading">Loading...</div>
+      <div class="rail-section rail-section-utility">
+        <button id="search-toggle" type="button" class="tool-button action-icon" data-tooltip-title="Search" data-tooltip-desc="Toggle the DAS search bar.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M10 18a8 8 0 1 1 5.3-2l4.3 4.2-1.4 1.4-4.2-4.3A8 8 0 0 1 10 18Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        </button>
+        <button id="layers-toggle" type="button" class="tool-button action-icon" data-tooltip-title="Layers" data-tooltip-desc="Toggle the right-side layer panel.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M12 4 4 8l8 4 8-4-8-4Zm-8 8 8 4 8-4M4 16l8 4 8-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        </button>
+        <button id="clear-analysis" type="button" class="tool-button action-icon" data-tooltip-title="Clear" data-tooltip-desc="Remove selected catchment and hydrology results.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2m-7 4v6m4-6v6m4-6v6M6 7l1 12h10l1-12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        </button>
+        <button id="print-map" type="button" class="tool-button action-icon" data-tooltip-title="Print" data-tooltip-desc="Open the browser print or PDF dialog.">
+          <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M7 8V4h10v4M7 16H5V9h14v7h-2M7 12h10v8H7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></span>
+        </button>
+      </div>
 
-<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
-<script src="app.js"></script>
+      <div id="tool-tooltip" class="tool-tooltip" aria-hidden="true"></div>
+    </aside>
 
+    <section class="map-stage">
+      <div id="map"></div>
+      <div id="map-search-shell" class="map-search-shell">
+        <form id="catchment-search-form" class="map-search-card">
+          <div class="map-search-row">
+            <input id="catchment-search-input" type="search" placeholder="Search DAS by nama_Das or wil_kerja" autocomplete="off">
+            <button id="catchment-search-submit" type="submit">Search</button>
+          </div>
+          <div id="catchment-search-status" class="search-status">Search a catchment, or use point/area tools.</div>
+          <div id="catchment-search-results" class="search-results"></div>
+        </form>
+      </div>
+      <div class="floating-status top-status">
+        <div id="tool-status" class="status-chip">Tool: Pan</div>
+      </div>
+      <div class="floating-status bottom-status">
+        <div id="coordinate-status" class="status-chip status-chip-coordinate">Lat -, Lng -</div>
+      </div>
+      <div id="loading">Loading...</div>
+    </section>
+
+    <aside id="context-drawer" class="context-drawer">
+      <div class="drawer-handle" aria-hidden="true"></div>
+      <div class="drawer-head">
+        <div>
+          <h2 id="drawer-title">Layers</h2>
+          <p id="drawer-subtitle">Open panels as needed while keeping the map primary.</p>
+        </div>
+      </div>
+
+      <div class="drawer-tabs">
+        <button type="button" class="drawer-tab is-active" data-drawer-tab="layers">Layers</button>
+        <button type="button" class="drawer-tab" data-drawer-tab="info">Info</button>
+        <button type="button" class="drawer-tab" data-drawer-tab="menu">Menu</button>
+      </div>
+
+      <div class="drawer-panels">
+        <section class="drawer-panel is-active" data-drawer-panel="layers">
+          <div id="layer-status" class="drawer-status">Loading complementary layer list...</div>
+          <div id="layer-list" class="layer-list"></div>
+        </section>
+
+        <section class="drawer-panel" data-drawer-panel="info">
+          <div id="analysis-summary" class="metric-list">
+            <div class="metric-item">
+              <span class="metric-label">Status</span>
+              <span class="metric-value">Search a DAS or use point/area query tools to begin.</span>
+            </div>
+          </div>
+          <div id="identify-status" class="drawer-status info-divider">Search, click, or draw to find candidate catchments.</div>
+          <div id="identify-content" class="identify-empty">No DAS candidates yet.</div>
+        </section>
+
+        <section class="drawer-panel" data-drawer-panel="menu">
+          <div class="menu-stack">
+            <a href="#" class="menu-card is-active">
+              <strong>Main Map</strong>
+              <span>Return to the current mapping workspace.</span>
+            </a>
+            <a href="https://www.linkedin.com" target="_blank" rel="noreferrer" class="menu-card">
+              <strong>LinkedIn</strong>
+              <span>Open your professional profile in a new tab.</span>
+            </a>
+            <a href="https://github.com" target="_blank" rel="noreferrer" class="menu-card">
+              <strong>GitHub</strong>
+              <span>Show repositories, code samples, or project history.</span>
+            </a>
+            <a href="https://leafletjs.com/examples/layers-control/" target="_blank" rel="noreferrer" class="menu-card">
+              <strong>Layer Tutorial</strong>
+              <span>Reference for future layer-control improvements.</span>
+            </a>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>
+

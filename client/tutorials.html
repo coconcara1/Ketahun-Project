@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Ketahun Tutorials</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="tutorials.css">
+</head>
+<body>
+  <header class="tutorial-topbar">
+    <div class="tutorial-brand">
+      <a href="/" class="back-link">Back To Map</a>
+      <div>
+        <h1>Ketahun Tutorials</h1>
+        <p>Lightweight notes, guides, and project blog entries for the catchment workspace.</p>
+      </div>
+    </div>
+    <nav class="tutorial-nav">
+      <a href="/" class="nav-pill">Map</a>
+      <a href="/tutorials" class="nav-pill is-active">Tutorials</a>
+      <a href="https://www.linkedin.com" target="_blank" rel="noreferrer" class="nav-pill">LinkedIn</a>
+    </nav>
+  </header>
+
+  <main class="tutorial-shell">
+    <aside class="tutorial-sidebar">
+      <div class="sidebar-head">
+        <span class="eyebrow">Library</span>
+        <h2>Tutorial Articles</h2>
+        <p>Markdown-backed posts that can grow into your field manual or public blog.</p>
+      </div>
+      <div id="tutorial-list" class="tutorial-list"></div>
+    </aside>
+
+    <section class="tutorial-content">
+      <article class="article-card">
+        <div id="article-meta" class="article-meta"></div>
+        <h2 id="article-title">Loading tutorial...</h2>
+        <div id="article-body" class="article-body"></div>
+      </article>
+    </section>
+  </main>
+
+  <script src="tutorials.js"></script>
+</body>
+</html>
